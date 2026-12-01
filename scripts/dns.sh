@@ -246,71 +246,61 @@ unblock_ipv6_stack() {
 # ============================================================================
 # AdGuardHome IPv6 监听同步
 #
-# 只有同时满足以下条件才添加 ::1：
-# 1. IPv6 DNS 最终模式为 REDIRECT
-# 2. IPv6 DNS 规则部署成功
-# 3. block_ipv6=false
-# 4. IPv6 网络栈实际启用
+# 只根据 IPv6 网络栈实际状态决定：
+# 1. IPv6 栈启用：127.0.0.1 + ::1
+# 2. IPv6 栈禁用：仅 127.0.0.1
 #
-# 其他情况只保留 127.0.0.1
+# 不区分 IPv6 DNS REDIRECT / DROP
 # ============================================================================
 update_agh_bind_hosts() {
     [ -f "$AGH_CONF" ] || {
-        log Warn "AGH 配置文件不存在，跳过 IPv6 监听同步：$AGH_CONF" "$LOG_FILE"
+        log Warn "AGH 配置文件不存在，跳过监听同步：$AGH_CONF" "$LOG_FILE"
         return 1
     }
 
     [ -x "$YAMLCI_BIN" ] || {
-        log Warn "yamlcli 不存在或不可执行，跳过 AGH IPv6 监听同步" "$LOG_FILE"
+        log Warn "yamlcli 不存在或不可执行，跳过 AGH 监听同步" "$LOG_FILE"
         return 1
     }
-
-    _want_ipv6=false
 
     _all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
     _default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
 
-    if [ "$IPV6_MODE" = "redirect" ] &&
-       [ "$IPV6_CMD_OK" = "true" ] &&
-       [ "$block_ipv6_dns" != "true" ] &&
-       [ "$_all" = "0" ] &&
-       [ "$_default" = "0" ]; then
-        _want_ipv6=true
+    # 任一状态为 1，视为 IPv6 栈禁用
+    if [ "$_all" = "1" ] || [ "$_default" = "1" ]; then
+        _bind_hosts='["127.0.0.1"]'
+        _desc="仅 127.0.0.1"
+    elif [ "$_all" = "0" ] && [ "$_default" = "0" ]; then
+        _bind_hosts='["127.0.0.1", "::1"]'
+        _desc="127.0.0.1 和 ::1"
+    else
+        log Warn "无法确认 IPv6 栈状态（all=$_all，default=$_default），跳过 AGH 监听同步" "$LOG_FILE"
+        return 1
     fi
 
     _current=$("$YAMLCI_BIN" -f "$AGH_CONF" get 'dns.bind_hosts' 2>/dev/null)
 
-    if [ "$_want_ipv6" = "true" ]; then
-        if echo "$_current" | grep -q '::1'; then
-            return 0
-        fi
-
-        log Info "IPv6 DNS REDIRECT 已生效，添加 AGH ::1 监听" "$LOG_FILE"
-
-        if "$YAMLCI_BIN" -f "$AGH_CONF" set \
-            'dns.bind_hosts' '["127.0.0.1", "::1"]' >/dev/null 2>&1; then
-            log Info "AGH IPv6 监听已添加" "$LOG_FILE"
-            return 0
-        fi
-
-        log Warn "AGH IPv6 监听同步失败" "$LOG_FILE"
+    if [ -z "$_current" ]; then
+        log Warn "无法读取 AGH dns.bind_hosts，跳过监听同步" "$LOG_FILE"
         return 1
     fi
 
-    if echo "$_current" | grep -q '::1'; then
-        log Info "IPv6 DNS 未使用 REDIRECT，移除 AGH ::1 监听" "$LOG_FILE"
-
-        if "$YAMLCI_BIN" -f "$AGH_CONF" set \
-            'dns.bind_hosts' '["127.0.0.1"]' >/dev/null 2>&1; then
-            log Info "AGH IPv6 监听已移除" "$LOG_FILE"
-            return 0
-        fi
-
-        log Warn "AGH IPv6 监听移除失败" "$LOG_FILE"
-        return 1
+    # 已经是目标配置，不重复写入
+    if [ "$_current" = "$_bind_hosts" ]; then
+        log Info "AGH 监听地址已经正确：$_desc" "$LOG_FILE"
+        return 0
     fi
 
-    return 0
+    log Info "IPv6 栈状态对应 AGH 监听地址：$_desc" "$LOG_FILE"
+
+    if "$YAMLCI_BIN" -f "$AGH_CONF" set \
+        'dns.bind_hosts' "$_bind_hosts" >/dev/null 2>&1; then
+        log Info "AGH 监听地址同步成功：$_desc" "$LOG_FILE"
+        return 0
+    fi
+
+    log Warn "AGH 监听地址同步失败" "$LOG_FILE"
+    return 1
 }
 
 # ============================================================================
@@ -728,7 +718,11 @@ rebuild_all() {
     BLOCK4_ACT=""
     BLOCK6_ACT=""
 
+    # 先检测 IPv6 能力，并确定 IPv6 网络栈状态
     detect_ipv6
+
+    # 在创建防火墙规则之前同步一次 AGH 监听地址
+    update_agh_bind_hosts
 
     # IPv4 DNS 始终部署
     if rebuild_dns4; then
@@ -778,9 +772,6 @@ rebuild_all() {
             log Warn "IPv6 853/UDP443 规则建立或校验失败，DoT/DoQ/DoH3 可能绕过" "$LOG_FILE"
         fi
     fi
-
-    # 最后根据实际生效状态同步 AGH
-    update_agh_bind_hosts
 }
 
 # ============================================================================
@@ -805,6 +796,7 @@ _count_ignore6() {
     for _ci_s in ${ignore_dest_list} ${ignore_src_list}; do
         case "$_ci_s" in
             *:*) _ci_n=$((_ci_n+1)) ;;
+            *) ;;
         esac
     done
 
@@ -1161,10 +1153,9 @@ stop_all() {
         log Warn "ip6tables 不存在，跳过 IPv6 规则清理" "$LOG_FILE"
     fi
 
-    # 停用 DNS 重定向后，不再保留 AGH 的 ::1 监听
+    # 停止时不执行 AGH 监听同步
     IPV6_MODE=""
     IPV6_CMD_OK=false
-    update_agh_bind_hosts
 
     log Info "DNS 防火墙规则清理完成" "$LOG_FILE"
 }
