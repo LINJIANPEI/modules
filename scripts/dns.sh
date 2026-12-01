@@ -1,4 +1,3 @@
-
 #!/system/bin/sh
 # ============================================================================
 # /data/adb/modules/Linlin/scripts/dns.sh
@@ -12,7 +11,6 @@ mkdir -p "${log_dir}" 2>/dev/null
 LOG_FILE="${log_dir}/dns.log"
 CONF_FILE="/data/adb/modules/Linlin/fun.conf"
 CONFIG_FILE="/data/adb/modules/Linlin/config.conf"
-IPV6_STATE_FILE="/data/adb/modules/Linlin/ipv6_stack_state"
 
 # AdGuardHome 配置
 AGH_CONF="/data/adb/modules/Linlin/conf/AdGuardHome.yaml"
@@ -33,31 +31,31 @@ block_ipv6_dns="$block_ipv6"
 : "${dns_state_port:=}"
 : "${DNS_PORT_ENV:=}"
 
+# IPv6 原始状态（保存在 fun.conf）
+: "${IPV6_STATE_SAVED:=false}"
+: "${IPV6_ORIGINAL_ALL:=}"
+: "${IPV6_ORIGINAL_DEFAULT:=}"
+
 # ============================================================================
-# fun.conf 状态读写
+# fun.conf 状态写入
 # ============================================================================
-conf_set() {
-    _k="$1"
-    _v="$2"
+set_config() {
+    local key="$1"
+    local value="$2"
 
-    [ -f "$CONF_FILE" ] || return 1
+    # 如果配置文件不存在，创建它
+    if [ ! -f "$CONF_FILE" ]; then
+        touch "$CONF_FILE"
+        chmod 644 "$CONF_FILE" 2>/dev/null
+    fi
 
-    [ -n "$(tail -c 1 "$CONF_FILE" 2>/dev/null)" ] && echo "" >> "$CONF_FILE"
-
-    sed -i "/^${_k}=/d" "$CONF_FILE" 2>/dev/null
-    printf '%s=%s\n' "$_k" "$_v" >> "$CONF_FILE"
-
-    return 0
-}
-
-conf_unset() {
-    _k="$1"
-
-    [ -f "$CONF_FILE" ] || return 1
-    grep -q "^${_k}=" "$CONF_FILE" 2>/dev/null || return 0
-
-    sed -i "/^${_k}=/d" "$CONF_FILE" 2>/dev/null
-    return 0
+    # 如果 key 存在则修改，不存在则添加
+    if grep -q "^[[:space:]]*${key}=" "$CONF_FILE" 2>/dev/null; then
+        sed -i "s|^[[:space:]]*${key}=.*|${key}=${value}|" "$CONF_FILE" 2>/dev/null
+    else
+        echo >> "$CONF_FILE"
+        echo "${key}=${value}" >> "$CONF_FILE"
+    fi
 }
 
 # ============================================================================
@@ -90,7 +88,6 @@ CHAIN6="REDIRECT_DNS6"
 CHAIN_BLK6="BLOCK_DNS6"
 CHAIN_BLK="BLOCK_ENC_DNS"
 
-# IPv6 测试链使用独立名称
 LL6_TEST_FILTER="LL6_DNS_CAP_TEST"
 LL6_TEST_NAT="LL6_DNS_NAT_TEST"
 
@@ -106,74 +103,77 @@ BLOCK4_ACT=""
 BLOCK6_ACT=""
 
 # ============================================================================
-# IPv6 网络栈禁用 / 恢复
+# IPv6 网络栈禁用
+# 原始状态保存在 fun.conf，不创建独立状态文件
 # ============================================================================
 block_ipv6_stack() {
-    _reason="${1:-未指定原因}"
+    local reason current_all current_default
 
-    log Warn "${_reason} → 尝试禁用 IPv6 网络栈兜底" "$LOG_FILE"
+    reason="${1:-未指定原因}"
 
-    _all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
-    _default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
-
-    # 只接受有效的原始状态
-    case "$_all" in
-        0|1) ;;
-        *)
-            log Warn "无法读取有效的 IPv6 all 原始状态，拒绝保存错误状态" "$LOG_FILE"
-            return 1
-            ;;
-    esac
-
-    case "$_default" in
-        0|1) ;;
-        *)
-            log Warn "无法读取有效的 IPv6 default 原始状态，拒绝保存错误状态" "$LOG_FILE"
-            return 1
-            ;;
-    esac
+    log Warn "${reason} → 尝试禁用 IPv6 网络栈兜底" "$LOG_FILE"
 
     # 只在第一次禁用前保存原始状态
-    if [ ! -f "$IPV6_STATE_FILE" ]; then
-        mkdir -p "${IPV6_STATE_FILE%/*}" 2>/dev/null
+    if [ "$IPV6_STATE_SAVED" != "true" ]; then
 
-        {
-            printf 'all=%s\n' "$_all"
-            printf 'default=%s\n' "$_default"
-        } > "$IPV6_STATE_FILE" 2>/dev/null
+        current_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
+        current_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
 
-        if [ ! -s "$IPV6_STATE_FILE" ]; then
-            log Warn "IPv6 原始状态保存失败" "$LOG_FILE"
+        case "$current_all:$current_default" in
+            0:0|0:1|1:0|1:1)
+                ;;
+            *)
+                log Warn "无法读取有效 IPv6 原始状态，拒绝保存错误状态" "$LOG_FILE"
+                return 1
+                ;;
+        esac
+
+        # 保存原始状态到 fun.conf
+        set_config IPV6_ORIGINAL_ALL "$current_all" || {
+            log Warn "保存 IPv6 all 原始状态失败" "$LOG_FILE"
             return 1
-        fi
+        }
+
+        set_config IPV6_ORIGINAL_DEFAULT "$current_default" || {
+            log Warn "保存 IPv6 default 原始状态失败" "$LOG_FILE"
+            return 1
+        }
+
+        set_config IPV6_STATE_SAVED true || {
+            log Warn "保存 IPv6 状态标记失败" "$LOG_FILE"
+            return 1
+        }
+
+        # 同步当前 Shell 变量
+        IPV6_ORIGINAL_ALL="$current_all"
+        IPV6_ORIGINAL_DEFAULT="$current_default"
+        IPV6_STATE_SAVED=true
+
+        log Info "IPv6 原始状态已保存到 fun.conf（all=$current_all，default=$current_default）" "$LOG_FILE"
     fi
 
-    _ok=false
+    # 禁用 IPv6
+    echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null
+    echo 1 > /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null
 
-    if [ -w /proc/sys/net/ipv6/conf/all/disable_ipv6 ]; then
-        echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null
+    current_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
+    current_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
+
+    if [ "$current_all" = "1" ] && [ "$current_default" = "1" ]; then
+        log Warn "IPv6 网络栈已禁用并通过校验" "$LOG_FILE"
+        return 0
     fi
 
-    if [ -w /proc/sys/net/ipv6/conf/default/disable_ipv6 ]; then
-        echo 1 > /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null
-    fi
-
-    _cur_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
-    _cur_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
-
-    [ "$_cur_all" = "1" ] && [ "$_cur_default" = "1" ] && _ok=true
-
-    if [ "$_ok" != "true" ] && command -v sysctl >/dev/null 2>&1; then
+    # sysctl 备用方式
+    if command -v sysctl >/dev/null 2>&1; then
         sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1
         sysctl -w net.ipv6.conf.default.disable_ipv6=1 >/dev/null 2>&1
-
-        _cur_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
-        _cur_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
-
-        [ "$_cur_all" = "1" ] && [ "$_cur_default" = "1" ] && _ok=true
     fi
 
-    if [ "$_ok" = "true" ]; then
+    current_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
+    current_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
+
+    if [ "$current_all" = "1" ] && [ "$current_default" = "1" ]; then
         log Warn "IPv6 网络栈已禁用并通过校验" "$LOG_FILE"
         return 0
     fi
@@ -182,75 +182,77 @@ block_ipv6_stack() {
     return 1
 }
 
+# ============================================================================
+# IPv6 网络栈恢复
+# 从 fun.conf 读取原始状态
+# ============================================================================
 unblock_ipv6_stack() {
-    # 没有本脚本保存的状态，不擅自开启 IPv6
-    [ -f "$IPV6_STATE_FILE" ] || return 0
+    local original_all original_default
+    local current_all current_default
 
-    _old_all=$(sed -n 's/^all=//p' "$IPV6_STATE_FILE" 2>/dev/null | head -n 1)
-    _old_default=$(sed -n 's/^default=//p' "$IPV6_STATE_FILE" 2>/dev/null | head -n 1)
+    # 没有保存状态，不擅自开启 IPv6
+    if [ "$IPV6_STATE_SAVED" != "true" ]; then
+        log Info "fun.conf 中没有保存的 IPv6 原始状态，跳过恢复" "$LOG_FILE"
+        return 0
+    fi
 
-    # 状态文件异常时不擅自恢复
-    case "$_old_all" in
-        0|1) ;;
+    original_all="$IPV6_ORIGINAL_ALL"
+    original_default="$IPV6_ORIGINAL_DEFAULT"
+
+    # 验证保存的数据
+    case "$original_all:$original_default" in
+        0:0|0:1|1:0|1:1)
+            ;;
         *)
-            log Warn "IPv6 状态文件 all 值无效，保留状态文件，不执行恢复" "$LOG_FILE"
+            log Warn "fun.conf 中的 IPv6 原始状态无效，保留状态，不执行恢复" "$LOG_FILE"
             return 1
             ;;
     esac
 
-    case "$_old_default" in
-        0|1) ;;
-        *)
-            log Warn "IPv6 状态文件 default 值无效，保留状态文件，不执行恢复" "$LOG_FILE"
-            return 1
-            ;;
-    esac
+    # 恢复原始状态
+    echo "$original_all" > /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null
+    echo "$original_default" > /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null
 
-    if [ -w /proc/sys/net/ipv6/conf/all/disable_ipv6 ]; then
-        echo "$_old_all" > /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null
+    current_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
+    current_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
+
+    # sysctl 备用恢复
+    if [ "$current_all" != "$original_all" ] ||
+       [ "$current_default" != "$original_default" ]; then
+
+        if command -v sysctl >/dev/null 2>&1; then
+            sysctl -w "net.ipv6.conf.all.disable_ipv6=$original_all" >/dev/null 2>&1
+            sysctl -w "net.ipv6.conf.default.disable_ipv6=$original_default" >/dev/null 2>&1
+        fi
     fi
 
-    if [ -w /proc/sys/net/ipv6/conf/default/disable_ipv6 ]; then
-        echo "$_old_default" > /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null
-    fi
+    # 再次校验
+    current_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
+    current_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
 
-    _cur_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
-    _cur_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
+    if [ "$current_all" = "$original_all" ] &&
+       [ "$current_default" = "$original_default" ]; then
 
-    if [ "$_cur_all" = "$_old_all" ] &&
-       [ "$_cur_default" = "$_old_default" ]; then
-        rm -f "$IPV6_STATE_FILE"
-        log Info "IPv6 已恢复原始状态（all=$_old_all，default=$_old_default）" "$LOG_FILE"
+        # 恢复成功后清除临时状态
+        set_config IPV6_STATE_SAVED false
+        set_config IPV6_ORIGINAL_ALL ""
+        set_config IPV6_ORIGINAL_DEFAULT ""
+
+        IPV6_STATE_SAVED=false
+        IPV6_ORIGINAL_ALL=""
+        IPV6_ORIGINAL_DEFAULT=""
+
+        log Info "IPv6 已恢复原始状态（all=$original_all，default=$original_default）" "$LOG_FILE"
         return 0
     fi
 
-    if command -v sysctl >/dev/null 2>&1; then
-        sysctl -w "net.ipv6.conf.all.disable_ipv6=$_old_all" >/dev/null 2>&1
-        sysctl -w "net.ipv6.conf.default.disable_ipv6=$_old_default" >/dev/null 2>&1
-    fi
-
-    _cur_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
-    _cur_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
-
-    if [ "$_cur_all" = "$_old_all" ] &&
-       [ "$_cur_default" = "$_old_default" ]; then
-        rm -f "$IPV6_STATE_FILE"
-        log Info "IPv6 已恢复原始状态" "$LOG_FILE"
-        return 0
-    fi
-
-    log Warn "IPv6 恢复失败，状态文件保留" "$LOG_FILE"
+    log Warn "IPv6 恢复失败，fun.conf 中的原始状态保留" "$LOG_FILE"
     return 1
 }
 
 # ============================================================================
 # AdGuardHome IPv6 监听同步
-#
-# 只根据 IPv6 网络栈实际状态决定：
-# 1. IPv6 栈启用：127.0.0.1 + ::1
-# 2. IPv6 栈禁用：仅 127.0.0.1
-#
-# 不区分 IPv6 DNS REDIRECT / DROP
+# 只根据 IPv6 网络栈实际状态决定 bind_hosts
 # ============================================================================
 update_agh_bind_hosts() {
     [ -f "$AGH_CONF" ] || {
@@ -263,39 +265,39 @@ update_agh_bind_hosts() {
         return 1
     }
 
-    _all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
-    _default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
+    local ipv6_all ipv6_default bind_hosts description current
 
-    # 任一状态为 1，视为 IPv6 栈禁用
-    if [ "$_all" = "1" ] || [ "$_default" = "1" ]; then
-        _bind_hosts='["127.0.0.1"]'
-        _desc="仅 127.0.0.1"
-    elif [ "$_all" = "0" ] && [ "$_default" = "0" ]; then
-        _bind_hosts='["127.0.0.1", "::1"]'
-        _desc="127.0.0.1 和 ::1"
+    ipv6_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
+    ipv6_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
+
+    if [ "$ipv6_all" = "1" ] || [ "$ipv6_default" = "1" ]; then
+        bind_hosts='["127.0.0.1"]'
+        description="仅 127.0.0.1"
+    elif [ "$ipv6_all" = "0" ] && [ "$ipv6_default" = "0" ]; then
+        bind_hosts='["127.0.0.1", "::1"]'
+        description="127.0.0.1 和 ::1"
     else
-        log Warn "无法确认 IPv6 栈状态（all=$_all，default=$_default），跳过 AGH 监听同步" "$LOG_FILE"
+        log Warn "无法确认 IPv6 栈状态（all=$ipv6_all，default=$ipv6_default），跳过 AGH 监听同步" "$LOG_FILE"
         return 1
     fi
 
-    _current=$("$YAMLCI_BIN" -f "$AGH_CONF" get 'dns.bind_hosts' 2>/dev/null)
+    current=$("$YAMLCI_BIN" -f "$AGH_CONF" get 'dns.bind_hosts' 2>/dev/null)
 
-    if [ -z "$_current" ]; then
+    if [ -z "$current" ]; then
         log Warn "无法读取 AGH dns.bind_hosts，跳过监听同步" "$LOG_FILE"
         return 1
     fi
 
-    # 已经是目标配置，不重复写入
-    if [ "$_current" = "$_bind_hosts" ]; then
-        log Info "AGH 监听地址已经正确：$_desc" "$LOG_FILE"
+    if [ "$current" = "$bind_hosts" ]; then
+        log Info "AGH 监听地址已经正确：$description" "$LOG_FILE"
         return 0
     fi
 
-    log Info "IPv6 栈状态对应 AGH 监听地址：$_desc" "$LOG_FILE"
+    log Info "IPv6 栈状态对应 AGH 监听地址：$description" "$LOG_FILE"
 
     if "$YAMLCI_BIN" -f "$AGH_CONF" set \
-        'dns.bind_hosts' "$_bind_hosts" >/dev/null 2>&1; then
-        log Info "AGH 监听地址同步成功：$_desc" "$LOG_FILE"
+        'dns.bind_hosts' "$bind_hosts" >/dev/null 2>&1; then
+        log Info "AGH 监听地址同步成功：$description" "$LOG_FILE"
         return 0
     fi
 
@@ -305,7 +307,6 @@ update_agh_bind_hosts() {
 
 # ============================================================================
 # IPv6 能力探测
-# 同时检测 UDP/TCP 53 的 filter DROP 和 nat REDIRECT
 # ============================================================================
 detect_ipv6() {
     IPV6_CMD_OK=false
@@ -322,7 +323,6 @@ detect_ipv6() {
     _tf="$LL6_TEST_FILTER"
     _tn="$LL6_TEST_NAT"
 
-    # 清理本脚本遗留测试链
     ip6tables -w 2 -t filter -D OUTPUT -j "$_tf" 2>/dev/null
     ip6tables -w 2 -t filter -F "$_tf" 2>/dev/null
     ip6tables -w 2 -t filter -X "$_tf" 2>/dev/null
@@ -331,9 +331,7 @@ detect_ipv6() {
     ip6tables -w 2 -t nat -F "$_tn" 2>/dev/null
     ip6tables -w 2 -t nat -X "$_tn" 2>/dev/null
 
-    # ------------------------------------------------------------------------
-    # 1. filter / DROP：UDP 53 + TCP 53
-    # ------------------------------------------------------------------------
+    # filter / DROP：UDP 53 + TCP 53
     if ip6tables -w 2 -t filter -N "$_tf" 2>/dev/null ||
        ip6tables -w 2 -t filter -L "$_tf" >/dev/null 2>&1; then
 
@@ -354,9 +352,7 @@ detect_ipv6() {
     ip6tables -w 2 -t filter -F "$_tf" 2>/dev/null
     ip6tables -w 2 -t filter -X "$_tf" 2>/dev/null
 
-    # ------------------------------------------------------------------------
-    # 2. nat / REDIRECT：UDP 53 + TCP 53
-    # ------------------------------------------------------------------------
+    # nat / REDIRECT：UDP 53 + TCP 53
     if ip6tables -w 2 -t nat -N "$_tn" 2>/dev/null ||
        ip6tables -w 2 -t nat -L "$_tn" >/dev/null 2>&1; then
 
@@ -377,9 +373,7 @@ detect_ipv6() {
     ip6tables -w 2 -t nat -F "$_tn" 2>/dev/null
     ip6tables -w 2 -t nat -X "$_tn" 2>/dev/null
 
-    # ------------------------------------------------------------------------
-    # 3. 根据 block_ipv6 策略选择模式
-    # ------------------------------------------------------------------------
+    # 根据 block_ipv6 策略选择模式
     if [ "$block_ipv6_dns" = "true" ]; then
         if [ "$IPV6_FILTER_OK" = "true" ]; then
             IPV6_MODE="drop"
@@ -402,7 +396,6 @@ detect_ipv6() {
         fi
     fi
 
-    # 两种 DNS 防护能力都失败才禁用 IPv6 栈
     if [ "$IPV6_CMD_OK" != "true" ]; then
         block_ipv6_stack "IPv6 DNS 防护能力检测失败"
         return 1
@@ -718,10 +711,10 @@ rebuild_all() {
     BLOCK4_ACT=""
     BLOCK6_ACT=""
 
-    # 先检测 IPv6 能力，并确定 IPv6 网络栈状态
+    # 先检测 IPv6 能力
     detect_ipv6
 
-    # 在创建防火墙规则之前同步一次 AGH 监听地址
+    # 创建防火墙规则之前同步 AGH 监听地址
     update_agh_bind_hosts
 
     # IPv4 DNS 始终部署
@@ -740,8 +733,6 @@ rebuild_all() {
                 log Warn "IPv6 853/UDP443 规则建立或校验失败，DoT/DoQ/DoH3 可能绕过" "$LOG_FILE"
             fi
 
-            # DNS 规则成功后才恢复之前由脚本禁用的 IPv6
-            unblock_ipv6_stack
         else
             _cur=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
 
@@ -764,7 +755,7 @@ rebuild_all() {
         log Warn "IPv4 853/UDP443 规则建立或校验失败，DoT/DoQ/DoH3 可能绕过" "$LOG_FILE"
     fi
 
-    # IPv6 加密 DNS / QUIC 阻断仅在 IPv6 DNS 防护模式有效时部署
+    # IPv6 加密 DNS / QUIC 阻断
     if [ "$IPV6_CMD_OK" = "true" ]; then
         if rebuild_block6; then
             log Info "IPv6 853/UDP443=$BLOCK6_ACT（校验通过）" "$LOG_FILE"
@@ -977,6 +968,10 @@ run_daemon() {
             : "${block_ipv6:=$(grep '^block_ipv6=' "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2 | tr -d '"')}"
             : "${block_ipv6:=false}"
 
+            : "${IPV6_STATE_SAVED:=false}"
+            : "${IPV6_ORIGINAL_ALL:=}"
+            : "${IPV6_ORIGINAL_DEFAULT:=}"
+
             block_ipv6_dns="$block_ipv6"
 
             : "${daemon_interval:=15}"
@@ -1054,7 +1049,6 @@ start_daemon() {
         return 0
     fi
 
-    # 不固定导出 DNS_PORT_ENV，让 daemon 能跟随 fun.conf 状态
     if command -v setsid >/dev/null 2>&1; then
         setsid sh "$0" daemon >/dev/null 2>&1 &
     else
@@ -1089,12 +1083,10 @@ first_setup() {
 
     settings put global private_dns_specifier ""
 
-    # 不再强制开启/关闭 IPv6
-    # IPv6 是否保留由 detect_ipv6 + apply_ipv6_dns 统一决定
     log Info "IPv6 状态交由防火墙能力检测和 DNS 规则部署决定" "$LOG_FILE"
 
     # 记录端口状态，供 daemon 跟随
-    conf_set dns_state_port "$DNS_PORT"
+    set_config dns_state_port "$DNS_PORT"
     dns_state_port="$DNS_PORT"
 
     # 检查是否首次部署
@@ -1127,7 +1119,7 @@ stop_all() {
     # 恢复本脚本曾经修改过的 IPv6 状态
     unblock_ipv6_stack
 
-    conf_unset dns_state_port
+    set_config dns_state_port ""
     dns_state_port=""
 
     # IPv4 DNS
@@ -1200,7 +1192,9 @@ show_status() {
 
     echo "  disable_ipv6   : $(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)"
     echo "  default_ipv6   : $(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)"
-    echo "  IPv6 状态备份  : $([ -f "$IPV6_STATE_FILE" ] && echo 存在 || echo 不存在)"
+    echo "  IPv6 状态备份  : $([ "$IPV6_STATE_SAVED" = "true" ] && echo 存在 || echo 不存在)"
+    echo "  原始 all 状态  : ${IPV6_ORIGINAL_ALL:-未保存}"
+    echo "  原始 default   : ${IPV6_ORIGINAL_DEFAULT:-未保存}"
     echo
 
     echo "=== DNS IPv4 ==="
