@@ -62,47 +62,55 @@ log_msg="FD分配 ->"
 log_msg="${log_msg} Reserved:${RESERVED}"
 log Info "${log_msg}" ${log_dir}/run.log
 
-
 # ==========================================
-# 【新增】启动前预处理 IPv6 环境与配置
+# 根据 IPv6 网络栈状态同步 AdGuardHome bind_hosts
+# IPv6 启用：127.0.0.1 + ::1
+# IPv6 禁用：仅 127.0.0.1
 # ==========================================
-# 1. 提前读取配置
-: "${block_ipv6:=false}"
+update_agh_bind_hosts() {
+    
+    [ -f "${module_dir}/conf/AdGuardHome.yaml" ] || {
+        log Warn "AGH 配置文件不存在，跳过 bind_hosts 同步：${module_dir}/conf/AdGuardHome.yaml" "${SCRIPT_DIR}/run.log"
+        return 1
+    }
 
-# 2. 提前处理系统网栈
-if [ "${block_ipv6}" = "true" ]; then
-    log Info "前置检测：block_ipv6=true，强制禁用系统 IPv6 网栈" ${log_dir}/run.log
-    echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null
-    echo 1 > /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null
-    sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1
-else
-    log Info "前置检测：block_ipv6=false，保持系统 IPv6 网栈开启" ${log_dir}/run.log
-    echo 0 > /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null
-    echo 0 > /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null
-    sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1
-fi
+    [ -x "${module_dir}/bin/yamlcli" ] || {
+        log Warn "yamlcli 不存在或不可执行，跳过 bind_hosts 同步" "${SCRIPT_DIR}/run.log"
+        return 1
+    }
 
-# 3. 提前修改 AdGuardHome 配置文件
-AGH_CONF="${module_dir}/conf/AdGuardHome.yaml"
-YAMLCI_BIN="${module_dir}/bin/yamlcli"
+    local ipv6_all ipv6_default bind_hosts description
 
-if [ -f "$AGH_CONF" ] && [ -x "$YAMLCI_BIN" ]; then
-    if [ "${block_ipv6}" = "true" ]; then
-        # 如果禁用 IPv6，就只留 127.0.0.1
-        CURRENT_BIND=$("$YAMLCI_BIN" -f "$AGH_CONF" get 'dns.bind_hosts' 2>/dev/null)
-        if echo "$CURRENT_BIND" | grep -q "::1"; then
-            log Info "前置检测：正在移除 AdGuardHome 的 IPv6 监听" ${log_dir}/run.log
-            "$YAMLCI_BIN" -f "$AGH_CONF" set 'dns.bind_hosts' '["127.0.0.1"]' >/dev/null 2>&1
-        fi
-    else
-        # 如果启用 IPv6，就恢复双栈（127.0.0.1 和 ::1）
-        CURRENT_BIND=$("$YAMLCI_BIN" -f "$AGH_CONF" get 'dns.bind_hosts' 2>/dev/null)
-        if ! echo "$CURRENT_BIND" | grep -q "::1"; then
-            log Info "前置检测：正在恢复 AdGuardHome 的 IPv6 监听" ${log_dir}/run.log
-            "$YAMLCI_BIN" -f "$AGH_CONF" set 'dns.bind_hosts' '["127.0.0.1", "::1"]' >/dev/null 2>&1
-        fi
+    ipv6_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
+    ipv6_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
+
+    case "$ipv6_all:$ipv6_default" in
+        0:0)
+            bind_hosts='["127.0.0.1", "::1"]'
+            description="IPv6 网络栈已启用，保留 ::1 监听"
+            ;;
+        0:1|1:0|1:1)
+            bind_hosts='["127.0.0.1"]'
+            description="IPv6 网络栈已禁用，仅保留 IPv4 监听"
+            ;;
+        *)
+            log Warn "无法判断 IPv6 网络栈状态（all=$ipv6_all，default=$ipv6_default），不修改 AGH bind_hosts" "${SCRIPT_DIR}/run.log"
+            return 1
+            ;;
+    esac
+
+    log Info "$description" "${SCRIPT_DIR}/run.log"
+
+    if "${module_dir}/bin/yamlcli" -f "${module_dir}/conf/AdGuardHome.yaml" set 'dns.bind_hosts' "$bind_hosts" >/dev/null 2>&1; then
+        log Info "AGH dns.bind_hosts 已更新为：$bind_hosts" "${SCRIPT_DIR}/run.log"
+        return 0
     fi
-fi
+
+    log Warn "AGH dns.bind_hosts 修改失败" "${SCRIPT_DIR}/run.log"
+    return 1
+}
+
+
 # ==========================================
 
 # mihomo
