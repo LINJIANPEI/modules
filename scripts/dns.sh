@@ -26,7 +26,7 @@ exec 2>>"$LOG_FILE" 2>/dev/null || true
 : "${redir_port:=5591}"
 : "${block_ipv6:=$(grep '^block_ipv6=' "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2 | tr -d '"')}"
 : "${block_ipv6:=false}"
-block_ipv6_dns="$block_ipv6"
+block_ipv6="$block_ipv6"
 : "${daemon_interval:=15}"
 : "${dns_state_port:=}"
 : "${DNS_PORT_ENV:=}"
@@ -374,7 +374,7 @@ detect_ipv6() {
     ip6tables -w 2 -t nat -X "$_tn" 2>/dev/null
 
     # 根据 block_ipv6 策略选择模式
-    if [ "$block_ipv6_dns" = "true" ]; then
+    if [ "$block_ipv6" = "true" ]; then
         if [ "$IPV6_FILTER_OK" = "true" ]; then
             IPV6_MODE="drop"
             IPV6_CMD_OK=true
@@ -706,7 +706,7 @@ rebuild_block6() {
 # 全量重建
 # ============================================================================
 rebuild_all() {
-    log Info "重建规则（DNS_PORT=$DNS_PORT，block_ipv6=$block_ipv6_dns）" "$LOG_FILE"
+    log Info "重建规则（DNS_PORT=$DNS_PORT，block_ipv6=$block_ipv6）" "$LOG_FILE"
 
     BLOCK4_ACT=""
     BLOCK6_ACT=""
@@ -955,7 +955,7 @@ run_daemon() {
     log Info "DNS 守护启动" "$LOG_FILE"
 
     _fail=0
-    _prev_blk6="$block_ipv6_dns"
+    _prev_blk6="$block_ipv6"
 
     while true; do
         if [ -f "$CONF_FILE" ]; then
@@ -971,8 +971,6 @@ run_daemon() {
             : "${IPV6_STATE_SAVED:=false}"
             : "${IPV6_ORIGINAL_ALL:=}"
             : "${IPV6_ORIGINAL_DEFAULT:=}"
-
-            block_ipv6_dns="$block_ipv6"
 
             : "${daemon_interval:=15}"
 
@@ -1001,9 +999,9 @@ run_daemon() {
             _need_rebuild=true
         fi
 
-        if [ "$block_ipv6_dns" != "$_prev_blk6" ]; then
-            log Info "block_ipv6 变更（$_prev_blk6 → $block_ipv6_dns）" "$LOG_FILE"
-            _prev_blk6="$block_ipv6_dns"
+        if [ "$block_ipv6" != "$_prev_blk6" ]; then
+            log Info "block_ipv6 变更（$_prev_blk6 → $block_ipv6）" "$LOG_FILE"
+            _prev_blk6="$block_ipv6"
             _need_rebuild=true
         fi
 
@@ -1174,7 +1172,7 @@ show_status() {
     echo
 
     echo "=== IPv6 能力（只读检查） ==="
-    echo "  block_ipv6     : ${block_ipv6_dns}"
+    echo "  block_ipv6     : ${block_ipv6}"
 
     if command -v ip6tables >/dev/null 2>&1; then
         echo "  ip6tables      : 存在"
