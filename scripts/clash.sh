@@ -242,6 +242,21 @@ start_service() {
             log Info "恢复 TUN 状态: ${enable_tun}" "${log_dir}/mihomo.log"
         fi
     fi
+    
+    if [ "${block_ipv6}" = "true" ];then
+        if [ "${MIHOMO_IPV6}" = "true" ];then
+            set_config "enable_ipv6" "true"
+            yamlcli -f ${YAML_FILE} set "ipv6" false
+        else
+            set_config "enable_ipv6" "false"
+        fi
+        log Info "IPV6已阻断" "${log_dir}/mihomo.log"
+    else
+        if [ -n "${enable_ipv6:-}" ]; then
+            yamlcli -f ${YAML_FILE} set "ipv6" ${enable_ipv6}
+            log Info "恢复 IPV6 状态: ${enable_tun}" "${log_dir}/mihomo.log"
+        fi
+    fi   
      
     
     if [ ${mode} = "global" ]; then
