@@ -1075,6 +1075,40 @@ stop_daemon() {
 first_setup() {
     log Info "开始部署（DNS_PORT=$DNS_PORT）" "$LOG_FILE"
 
+    # 检查是否首次部署
+    _need_reload=false
+
+    iptables -w 2 -t nat -S "$CHAIN4" >/dev/null 2>&1 || \
+        _need_reload=true
+
+    # ========================================================
+    # 第一步：首次部署时，优先重置 Android 网络
+    # ========================================================
+    if [ "$_need_reload" = "true" ]; then
+        log Info "首次部署：先切换飞行模式重置网络" "$LOG_FILE"
+
+        # 开启飞行模式
+        settings put global airplane_mode_on 1
+        am broadcast -a android.intent.action.AIRPLANE_MODE \
+            --ez state true >/dev/null 2>&1
+
+        log Info "飞行模式已开启，等待网络断开" "$LOG_FILE"
+        sleep 2
+
+        # 关闭飞行模式
+        settings put global airplane_mode_on 0
+        am broadcast -a android.intent.action.AIRPLANE_MODE \
+            --ez state false >/dev/null 2>&1
+
+        log Info "飞行模式已关闭，等待网络重新初始化" "$LOG_FILE"
+        sleep 3
+    else
+        log Info "DNS 规则已存在，跳过飞行模式重置" "$LOG_FILE"
+    fi
+
+    # ========================================================
+    # 第二步：关闭 Android 私有 DNS
+    # ========================================================
     [ "$(settings get global private_dns_mode)" != "off" ] && \
         settings put global private_dns_mode off
 
@@ -1082,29 +1116,18 @@ first_setup() {
 
     log Info "IPv6 状态交由防火墙能力检测和 DNS 规则部署决定" "$LOG_FILE"
 
-    # 记录端口状态，供 daemon 跟随
+    # ========================================================
+    # 第三步：记录 DNS 端口状态
+    # ========================================================
     set_config dns_state_port "$DNS_PORT"
     dns_state_port="$DNS_PORT"
 
-    # 检查是否首次部署
-    _need_reload=false
-
-    iptables -w 2 -t nat -S "$CHAIN4" >/dev/null 2>&1 || _need_reload=true
-
+    # ========================================================
+    # 第四步：部署 DNS 防火墙规则
+    # ========================================================
     rebuild_all
 
-    if [ "$_need_reload" = "true" ]; then
-        log Info "首次部署规则，执行飞行模式重载" "$LOG_FILE"
-
-        for s in 1 0; do
-            settings put global airplane_mode_on "$s"
-            am broadcast -a android.intent.action.AIRPLANE_MODE >/dev/null 2>&1
-        done
-    else
-        log Info "规则已存在，跳过飞行模式重载" "$LOG_FILE"
-    fi
-
-    log Info "部署完成" "$LOG_FILE"
+    log Info "DNS 防火墙规则部署完成" "$LOG_FILE"
 }
 
 # ============================================================================
