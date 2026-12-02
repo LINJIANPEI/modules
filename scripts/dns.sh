@@ -24,9 +24,9 @@ exec 2>>"$LOG_FILE" 2>/dev/null || true
 : "${uid:=root}"
 : "${gid:=net_raw}"
 : "${redir_port:=5591}"
-: "${block_ipv6:=$(grep '^block_ipv6=' "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2 | tr -d '"')}"
+
 : "${block_ipv6:=false}"
-block_ipv6="$block_ipv6"
+
 : "${daemon_interval:=15}"
 : "${dns_state_port:=}"
 : "${DNS_PORT_ENV:=}"
@@ -965,7 +965,6 @@ run_daemon() {
             : "${gid:=net_raw}"
             : "${redir_port:=5591}"
 
-            : "${block_ipv6:=$(grep '^block_ipv6=' "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2 | tr -d '"')}"
             : "${block_ipv6:=false}"
 
             : "${IPV6_STATE_SAVED:=false}"
