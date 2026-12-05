@@ -88,10 +88,16 @@ plugins:
     args:
       size: 4096
       short_circuit: true
+      # 正缓存
+      max_positive_ttl: 600
+      min_positive_ttl: 4
+      # 负缓存
       cache_negative: true
       max_negative_ttl: 300
       negative_ttl_without_soa: 60
+      # ECS
       ecs_in_key: true
+      # 磁盘持久化
       dump_file: "../cache/oxidns_local.dump"
       dump_interval: 300
 
@@ -101,10 +107,16 @@ plugins:
     args:
       size: 4096
       short_circuit: true
+      # 正缓存
+      max_positive_ttl: 600
+      min_positive_ttl: 4
+      # 负缓存
       cache_negative: true
       max_negative_ttl: 300
       negative_ttl_without_soa: 60
+      # ECS
       ecs_in_key: false
+      # 磁盘持久化
       dump_file: "../cache/oxidns_remote.dump"
       dump_interval: 300
 
