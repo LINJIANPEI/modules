@@ -82,6 +82,31 @@ plugins:
           idle_timeout: 120
           timeout: 3s
 
+  # 国内 DNS 缓存
+  - tag: cache_local
+    type: cache
+    args:
+      size: 4096
+      short_circuit: true
+      cache_negative: true
+      max_negative_ttl: 300
+      negative_ttl_without_soa: 60
+      ecs_in_key: true
+      dump_file: "../cache/oxidns_local.dump"
+      dump_interval: 300
+
+  # 国外 DNS 缓存
+  - tag: cache_remote
+    type: cache
+    args:
+      size: 4096
+      short_circuit: true
+      cache_negative: true
+      max_negative_ttl: 300
+      negative_ttl_without_soa: 60
+      ecs_in_key: false
+      dump_file: "../cache/oxidns_remote.dump"
+      dump_interval: 300
 
   # 国内：保留客户端 ECS，不主动添加
   - tag: ecs_keep
@@ -102,6 +127,7 @@ plugins:
     type: sequence
     args:
       - exec: "$ecs_keep"
+      - exec: "$cache_local"
       - exec: "$forward_local"
 
 
@@ -110,6 +136,7 @@ plugins:
     type: sequence
     args:
       - exec: "$ecs_strip"
+      - exec: "$cache_remote"
       - exec: "$forward_remote"
 
   # 国内 SmartDNS
@@ -152,7 +179,6 @@ plugins:
 
       - matches: has_resp
         exec: accept
-
 
   - tag: tcp_in
     type: tcp_server
