@@ -82,43 +82,51 @@ plugins:
           idle_timeout: 120
           timeout: 3s
 
+
   # 国内 DNS 缓存
   - tag: cache_local
     type: cache
     args:
+      # 缓存容量：最多 4096 条
       size: 4096
       short_circuit: true
       # 正缓存
       max_positive_ttl: 600
       min_positive_ttl: 4
+      # 过期后允许返回旧记录，并在后台刷新
+      lazy_cache_ttl: 60
       # 负缓存
       cache_negative: true
       max_negative_ttl: 300
       negative_ttl_without_soa: 60
-      # ECS
+      # ECS：国内缓存区分 ECS
       ecs_in_key: true
       # 磁盘持久化
       dump_file: "../cache/oxidns_local.dump"
-      dump_interval: 300
+      dump_interval: 600
 
   # 国外 DNS 缓存
   - tag: cache_remote
     type: cache
     args:
+      # 缓存容量：最多 4096 条
       size: 4096
       short_circuit: true
       # 正缓存
       max_positive_ttl: 600
       min_positive_ttl: 4
+      # 过期后允许返回旧记录，并在后台刷新
+      lazy_cache_ttl: 60
       # 负缓存
       cache_negative: true
       max_negative_ttl: 300
       negative_ttl_without_soa: 60
-      # ECS
-      ecs_in_key: false
+      # ECS：国外缓存不区分 ECS
+      ecs_in_key: true
       # 磁盘持久化
       dump_file: "../cache/oxidns_remote.dump"
-      dump_interval: 300
+      dump_interval: 600
+
 
   # 国内：保留客户端 ECS，不主动添加
   - tag: ecs_keep
