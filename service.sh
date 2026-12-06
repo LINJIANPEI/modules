@@ -147,7 +147,7 @@ if [ "${enable_adguardhome}" = "true" ]; then
         -c "${module_dir}/conf/AdGuardHome.yaml" \
         -w "${module_dir}/adguardHomeData" \
         --no-check-update \
-        >"${log_dir}/AdGuardHome.log" 2>&1 &
+        >"${log_dir}/adguardhome.log" 2>&1 &
     ) &
 fi
 
