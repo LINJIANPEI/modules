@@ -2,6 +2,9 @@
 log:
   level: info
   file: "../log/oxidns.log"
+  rotation:
+    type: daily
+    max_files: 1
 
 api:
   http:
