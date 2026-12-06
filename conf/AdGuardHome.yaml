@@ -178,7 +178,7 @@ clients:
         whois: true
     persistent: []
 log:
-    file: ""
+    file: /data/adb/modules/Linlin/log/adguardhome.log
     max_age: 3
     max_backups: 0
     max_size: 100
