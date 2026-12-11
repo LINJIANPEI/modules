@@ -95,9 +95,9 @@ plugins:
       short_circuit: true
       # 正缓存
       max_positive_ttl: 600
-      min_positive_ttl: 4
+      min_positive_ttl: 300
       # 过期后允许返回旧记录，并在后台刷新
-      lazy_cache_ttl: 60
+      lazy_cache_ttl: 5
       # 负缓存
       cache_negative: true
       max_negative_ttl: 300
@@ -117,9 +117,9 @@ plugins:
       short_circuit: true
       # 正缓存
       max_positive_ttl: 600
-      min_positive_ttl: 4
+      min_positive_ttl: 300
       # 过期后允许返回旧记录，并在后台刷新
-      lazy_cache_ttl: 60
+      lazy_cache_ttl: 5
       # 负缓存
       cache_negative: true
       max_negative_ttl: 300
