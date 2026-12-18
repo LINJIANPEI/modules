@@ -233,6 +233,7 @@ plugins:
         - url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
           dir: "./rules"
           filename: "geoip.dat"
+      socks5: Linlin:201314@127.0.0.1:7890
 
   - tag: reload_rules
     type: reload_provider
