@@ -31,7 +31,6 @@ dns:
     upstream_mode: parallel
     bind_hosts:
         - 127.0.0.1
-        - ::1
     ratelimit_whitelist: []
     dns64_prefixes: []
     private_networks: []
