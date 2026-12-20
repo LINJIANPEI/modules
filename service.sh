@@ -62,54 +62,6 @@ log_msg="FD分配 ->"
 log_msg="${log_msg} Reserved:${RESERVED}"
 log Info "${log_msg}" ${log_dir}/run.log
 
-# ==========================================
-# 根据 IPv6 网络栈状态同步 AdGuardHome bind_hosts
-# IPv6 启用：127.0.0.1 + ::1
-# IPv6 禁用：仅 127.0.0.1
-# ==========================================
-update_agh_bind_hosts() {
-    
-    [ -f "${module_dir}/conf/AdGuardHome.yaml" ] || {
-        log Warn "AGH 配置文件不存在，跳过 bind_hosts 同步：${module_dir}/conf/AdGuardHome.yaml" "${SCRIPT_DIR}/run.log"
-        return 1
-    }
-
-    [ -x "${module_dir}/bin/yamlcli" ] || {
-        log Warn "yamlcli 不存在或不可执行，跳过 bind_hosts 同步" "${SCRIPT_DIR}/run.log"
-        return 1
-    }
-
-    local ipv6_all ipv6_default bind_hosts description
-
-    ipv6_all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null)
-    ipv6_default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6 2>/dev/null)
-
-    case "$ipv6_all:$ipv6_default" in
-        0:0)
-            bind_hosts='["127.0.0.1", "::1"]'
-            description="IPv6 网络栈已启用，保留 ::1 监听"
-            ;;
-        0:1|1:0|1:1)
-            bind_hosts='["127.0.0.1"]'
-            description="IPv6 网络栈已禁用，仅保留 IPv4 监听"
-            ;;
-        *)
-            log Warn "无法判断 IPv6 网络栈状态（all=$ipv6_all，default=$ipv6_default），不修改 AGH bind_hosts" "${SCRIPT_DIR}/run.log"
-            return 1
-            ;;
-    esac
-
-    log Info "$description" "${SCRIPT_DIR}/run.log"
-
-    if "${module_dir}/bin/yamlcli" -f "${module_dir}/conf/AdGuardHome.yaml" set 'dns.bind_hosts' "$bind_hosts" >/dev/null 2>&1; then
-        log Info "AGH dns.bind_hosts 已更新为：$bind_hosts" "${SCRIPT_DIR}/run.log"
-        return 0
-    fi
-
-    log Warn "AGH dns.bind_hosts 修改失败" "${SCRIPT_DIR}/run.log"
-    return 1
-}
-
 
 # ==========================================
 
