@@ -163,7 +163,6 @@ plugins:
       - "$geosite_nocn"
       - "$cn_domains"
       - "$nocn_domains"
-      - "$cn_ip"
 
   - tag: subscription_cron
     type: cron
