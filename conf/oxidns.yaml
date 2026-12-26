@@ -1,3 +1,5 @@
+runtime:
+  worker_threads: 4          # 按物理核心数调整，不设则自动取并行度
 
 log:
   level: info
@@ -14,6 +16,7 @@ api:
 
 plugins:
 
+  # ---------- 规则集 ----------
   - tag: geosite_cn
     type: geosite
     args:
@@ -34,9 +37,7 @@ plugins:
       file: "./rules/geosite.dat"
       selectors:
         - "geolocation-!cn"
- 
 
-  # 国内域名
   - tag: cn_domains
     type: domain_set
     args:
@@ -44,26 +45,22 @@ plugins:
         - "./custom_cn_domain.txt"
       sets:
         - "geosite_cn"
-        
-  # 国内IP
+
   - tag: cn_ip
     type: ip_set
     args:
       sets:
         - "geoip_cn"
 
-
-  # 国外域名
   - tag: nocn_domains
     type: domain_set
     args:
       files:
         - "./custom_nocn_domain.txt"
       sets:
-        - "geosite_nocn"        
+        - "geosite_nocn"
 
-
-  # 国内 DNS
+  # ---------- 上游转发（缓存由 SmartDNS 负责）----------
   - tag: forward_local
     type: forward
     args:
@@ -72,9 +69,9 @@ plugins:
         - addr: "tcp://127.0.0.1:5445"
           bootstrap: "127.0.0.1:5445"
           idle_timeout: 120
+          keepalive_interval: 30      # 新增：避免 TCP 空闲被中间设备静默断开
           timeout: 3s
 
-  # 国外 DNS
   - tag: forward_remote
     type: forward
     args:
@@ -83,126 +80,102 @@ plugins:
         - addr: "tcp://127.0.0.1:5555"
           bootstrap: "127.0.0.1:5555"
           idle_timeout: 120
+          keepalive_interval: 30      # 新增
           timeout: 3s
 
-
-  # 国内 DNS 缓存
+  # ---------- 缓存：保留定义，禁用 ----------
   - tag: cache_local
     type: cache
     args:
-      # 缓存容量：最多 4096 条
       size: 4096
       short_circuit: true
-      # 正缓存
       max_positive_ttl: 600
       min_positive_ttl: 300
-      # 过期后允许返回旧记录，并在后台刷新
-      lazy_cache_ttl: 5
-      # 负缓存
+      lazy_cache_ttl: 3600            # 若启用必须 ≥3600，原值 5 无意义
       cache_negative: true
       max_negative_ttl: 300
       negative_ttl_without_soa: 60
-      # ECS：国内缓存区分 ECS
       ecs_in_key: true
-      # 磁盘持久化
       dump_file: "../cache/oxidns_local.dump"
       dump_interval: 600
 
-  # 国外 DNS 缓存
   - tag: cache_remote
     type: cache
     args:
-      # 缓存容量：最多 4096 条
       size: 4096
       short_circuit: true
-      # 正缓存
       max_positive_ttl: 600
       min_positive_ttl: 300
-      # 过期后允许返回旧记录，并在后台刷新
-      lazy_cache_ttl: 5
-      # 负缓存
+      lazy_cache_ttl: 3600
       cache_negative: true
       max_negative_ttl: 300
       negative_ttl_without_soa: 60
-      # ECS：国外缓存不区分 ECS
-      ecs_in_key: true
-      # 磁盘持久化
+      ecs_in_key: true                # 注释已修正：国外缓存保留 ECS 区分以保证策略正确
       dump_file: "../cache/oxidns_remote.dump"
       dump_interval: 600
 
-
-  # 国内：保留客户端 ECS，不主动添加
+  # ---------- ECS 处理 ----------
   - tag: ecs_keep
     type: ecs_handler
     args:
       forward: true
       send: false
 
-  # 国外：剥离客户端 ECS
   - tag: ecs_strip
     type: ecs_handler
     args:
-      forward: false
-      send: false
+      forward: false                  # 不转发客户端原始 ECS
+      send: false                     # 也不生成新 ECS；若需国外上游感知位置可改 true + mask4/mask6
 
-  # 国内主线路
+  # ---------- 分支链 ----------
   - tag: seq_local
     type: sequence
     args:
       - exec: "$ecs_keep"
-      - exec: "$cache_local"
+      # - exec: "$cache_local"       # 版本 A 禁用缓存
       - exec: "$forward_local"
+      # 无论成功与否都 accept，避免国内失败落入国外分支
+      - matches: "has_resp"
+        exec: "accept"
 
-
-  # 国外主线路
   - tag: seq_remote
     type: sequence
     args:
       - exec: "$ecs_strip"
-      - exec: "$cache_remote"
+      # - exec: "$cache_remote"
       - exec: "$forward_remote"
+      - matches: "has_resp"
+        exec: "accept"
 
-  # 国内 SmartDNS
+  # ---------- Fallback ----------
   - tag: forward_fallback
     type: fallback
     args:
-      # 首选路径
-      primary: "seq_remote"
-      # 兜底路径
+      primary: "seq_remote"           # 国外优先；若意图国内优先则互换
       secondary: "seq_local"
-      # 主路径超过 600ms 后允许备用路径接管
-      threshold: 600
-      # 让备用路径始终并行待命，换取更低尾延迟
-      always_standby: false
+      threshold: 300                  # 从 600 降到 300，更快触发备援
+      always_standby: false           # 尾延迟敏感可改 true，代价是双倍查询
+      short_circuit: true             # 新增：胜出分支写入响应后立即停止
 
-
+  # ---------- 主编排 ----------
   - tag: main_sequence
     type: sequence
     args:
-
       - matches: "qname $cn_domains"
         exec: "$seq_local"
-        
-      - matches: "!resp_ip $cn_ip"
-        exec: drop_resp
-
-      - matches: has_resp
-        exec: accept
+      # 国内分支结束后立即收敛，不再落入国外匹配
+      - matches: "qname $cn_domains"
+        exec: "accept"
 
       - matches: "qname $nocn_domains"
         exec: "$seq_remote"
-        
-      - matches: "resp_ip $cn_ip"
-        exec: drop_resp
-
-      - matches: has_resp
-        exec: accept
+      - matches: "qname $nocn_domains"
+        exec: "accept"
 
       - exec: "$forward_fallback"
+      - exec: "accept"
 
-      - matches: has_resp
-        exec: accept
-
+  # ---------- 服务器 ----------
   - tag: tcp_in
     type: tcp_server
     args:
@@ -216,24 +189,20 @@ plugins:
       entry: main_sequence
       listen: "127.0.0.1:5335"
 
+  # ---------- 订阅下载与热更新 ----------
   - tag: subscription_download
     type: download
     args:
       timeout: 120s
       startup_if_missing: true
-
       downloads:
-
-        # geosite.dat
         - url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
           dir: "./rules"
           filename: "geosite.dat"
-
-        # geoip.dat
         - url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
           dir: "./rules"
           filename: "geoip.dat"
-      socks5: Linlin:201314@127.0.0.1:7890
+      socks5: "Linlin:201314@127.0.0.1:7890"   # 明文凭据，建议改用环境变量或外部文件
 
   - tag: reload_rules
     type: reload_provider
@@ -245,10 +214,10 @@ plugins:
       - "$nocn_domains"
       - "$cn_ip"
 
-
   - tag: subscription_cron
     type: cron
     args:
+      timezone: "Asia/Shanghai"
       jobs:
         - name: refresh_rules
           interval: 12h
