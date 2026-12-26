@@ -10,7 +10,7 @@ log:
 
 api:
   http:
-    listen: :9199
+    listen: 127.0.0.1:9199
     webui:
       root: ./webui
 
@@ -21,13 +21,6 @@ plugins:
     type: geosite
     args:
       file: "./rules/geosite.dat"
-      selectors:
-        - "cn"
-
-  - tag: geoip_cn
-    type: geoip
-    args:
-      file: "./rules/geoip.dat"
       selectors:
         - "cn"
 
@@ -46,12 +39,6 @@ plugins:
       sets:
         - "geosite_cn"
 
-  - tag: cn_ip
-    type: ip_set
-    args:
-      sets:
-        - "geoip_cn"
-
   - tag: nocn_domains
     type: domain_set
     args:
@@ -69,7 +56,6 @@ plugins:
         - addr: "tcp://127.0.0.1:5445"
           bootstrap: "127.0.0.1:5445"
           idle_timeout: 120
-          keepalive_interval: 30      # 新增：避免 TCP 空闲被中间设备静默断开
           timeout: 3s
 
   - tag: forward_remote
@@ -80,39 +66,7 @@ plugins:
         - addr: "tcp://127.0.0.1:5555"
           bootstrap: "127.0.0.1:5555"
           idle_timeout: 120
-          keepalive_interval: 30      # 新增
           timeout: 3s
-
-  # ---------- 缓存：保留定义，禁用 ----------
-  - tag: cache_local
-    type: cache
-    args:
-      size: 4096
-      short_circuit: true
-      max_positive_ttl: 600
-      min_positive_ttl: 300
-      lazy_cache_ttl: 3600            # 若启用必须 ≥3600，原值 5 无意义
-      cache_negative: true
-      max_negative_ttl: 300
-      negative_ttl_without_soa: 60
-      ecs_in_key: true
-      dump_file: "../cache/oxidns_local.dump"
-      dump_interval: 600
-
-  - tag: cache_remote
-    type: cache
-    args:
-      size: 4096
-      short_circuit: true
-      max_positive_ttl: 600
-      min_positive_ttl: 300
-      lazy_cache_ttl: 3600
-      cache_negative: true
-      max_negative_ttl: 300
-      negative_ttl_without_soa: 60
-      ecs_in_key: true                # 注释已修正：国外缓存保留 ECS 区分以保证策略正确
-      dump_file: "../cache/oxidns_remote.dump"
-      dump_interval: 600
 
   # ---------- ECS 处理 ----------
   - tag: ecs_keep
@@ -132,7 +86,6 @@ plugins:
     type: sequence
     args:
       - exec: "$ecs_keep"
-      # - exec: "$cache_local"       # 版本 A 禁用缓存
       - exec: "$forward_local"
       # 无论成功与否都 accept，避免国内失败落入国外分支
       - matches: "has_resp"
@@ -142,7 +95,6 @@ plugins:
     type: sequence
     args:
       - exec: "$ecs_strip"
-      # - exec: "$cache_remote"
       - exec: "$forward_remote"
       - matches: "has_resp"
         exec: "accept"
@@ -209,7 +161,6 @@ plugins:
     args:
       - "$geosite_cn"
       - "$geosite_nocn"
-      - "$geoip_cn"
       - "$cn_domains"
       - "$nocn_domains"
       - "$cn_ip"
