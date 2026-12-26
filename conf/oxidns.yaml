@@ -154,7 +154,7 @@ plugins:
       primary: "seq_remote"           # 国外优先；若意图国内优先则互换
       secondary: "seq_local"
       threshold: 300                  # 从 600 降到 300，更快触发备援
-      always_standby: false           # 尾延迟敏感可改 true，代价是双倍查询
+      always_standby: true          # 尾延迟敏感可改 true，代价是双倍查询
       short_circuit: true             # 新增：胜出分支写入响应后立即停止
 
   # ---------- 主编排 ----------
