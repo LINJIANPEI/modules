@@ -82,12 +82,13 @@ plugins:
       send: false                     # 也不生成新 ECS；若需国外上游感知位置可改 true + mask4/mask6
 
   # ---------- 分支链 ----------
+  # 注意：这里失败时保持“无响应”，不要 reject。
+  # 这样 fallback 引用它们时，失败后仍可尝试另一分支。
   - tag: seq_local
     type: sequence
     args:
       - exec: "$ecs_keep"
       - exec: "$forward_local"
-      # 无论成功与否都 accept，避免国内失败落入国外分支
       - matches: "has_resp"
         exec: "accept"
 
@@ -105,27 +106,31 @@ plugins:
     args:
       primary: "seq_remote"           # 国外优先；若意图国内优先则互换
       secondary: "seq_local"
-      threshold: 300                  # 从 600 降到 300，更快触发备援
-      always_standby: true          # 尾延迟敏感可改 true，代价是双倍查询
-      short_circuit: true             # 新增：胜出分支写入响应后立即停止
+      threshold: 300
+      always_standby: true            # true=备援始终并行；若只想 primary 慢时才查 secondary，改为 false
+      short_circuit: true             # 胜出分支写入响应后立即停止
 
   # ---------- 主编排 ----------
   - tag: main_sequence
     type: sequence
     args:
+      # 国内域名：走本地；成功则内部 accept 终止，失败则在这里明确 SERVFAIL
       - matches: "qname $cn_domains"
         exec: "$seq_local"
-      # 国内分支结束后立即收敛，不再落入国外匹配
       - matches: "qname $cn_domains"
-        exec: "accept"
+        exec: "reject SERVFAIL"
 
+      # 国外域名：走远程；成功则内部 accept 终止，失败则在这里明确 SERVFAIL
       - matches: "qname $nocn_domains"
         exec: "$seq_remote"
       - matches: "qname $nocn_domains"
-        exec: "accept"
+        exec: "reject SERVFAIL"
 
+      # 两边都没命中：fallback
       - exec: "$forward_fallback"
-      - exec: "accept"
+
+      # fallback 两条路径都失败时，明确返回 SERVFAIL，避免客户端等到超时
+      - exec: "reject SERVFAIL"
 
   # ---------- 服务器 ----------
   - tag: tcp_in
@@ -154,7 +159,7 @@ plugins:
         - url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
           dir: "./rules"
           filename: "geoip.dat"
-      socks5: "Linlin:201314@127.0.0.1:7890"   # 明文凭据，建议改用环境变量或外部文件
+      socks5: "Linlin:201314@127.0.0.1:7890"   # 明文凭据，建议 chmod 600 配置文件
 
   - tag: reload_rules
     type: reload_provider
