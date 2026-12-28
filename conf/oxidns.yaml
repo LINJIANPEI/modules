@@ -1,5 +1,6 @@
+
 runtime:
-  worker_threads: 4          # 按物理核心数调整，不设则自动取并行度
+  worker_threads: 4
 
 log:
   level: info
@@ -16,7 +17,10 @@ api:
 
 plugins:
 
-  # ---------- 规则集 ----------
+  # ==================================================
+  # 1. GeoSite 规则集
+  # ==================================================
+
   - tag: geosite_cn
     type: geosite
     args:
@@ -30,6 +34,24 @@ plugins:
       file: "./rules/geosite.dat"
       selectors:
         - "geolocation-!cn"
+
+  - tag: geosite_gfw
+    type: geosite
+    args:
+      file: "./rules/geosite.dat"
+      selectors:
+        - "gfw"
+
+  - tag: geosite_private
+    type: geosite
+    args:
+      file: "./rules/geosite.dat"
+      selectors:
+        - "private"
+
+  # ==================================================
+  # 2. 域名集合
+  # ==================================================
 
   - tag: cn_domains
     type: domain_set
@@ -47,7 +69,33 @@ plugins:
       sets:
         - "geosite_nocn"
 
-  # ---------- 上游转发（缓存由 SmartDNS 负责）----------
+  - tag: gfw_domains
+    type: domain_set
+    args:
+      sets:
+        - "geosite_gfw"
+
+  - tag: private_domains
+    type: domain_set
+    args:
+      sets:
+        - "geosite_private"
+
+  # ==================================================
+  # 3. GeoIP 中国 IP 集合
+  # ==================================================
+
+  - tag: geoip_cn
+    type: geoip
+    args:
+      file: "./rules/geoip.dat"
+      selectors:
+        - "cn"
+
+  # ==================================================
+  # 4. 上游转发
+  # ==================================================
+
   - tag: forward_local
     type: forward
     args:
@@ -68,7 +116,10 @@ plugins:
           idle_timeout: 120
           timeout: 3s
 
-  # ---------- ECS 处理 ----------
+  # ==================================================
+  # 5. ECS 处理
+  # ==================================================
+
   - tag: ecs_keep
     type: ecs_handler
     args:
@@ -78,61 +129,189 @@ plugins:
   - tag: ecs_strip
     type: ecs_handler
     args:
-      forward: false                  # 不转发客户端原始 ECS
-      send: false                     # 也不生成新 ECS；若需国外上游感知位置可改 true + mask4/mask6
+      forward: false
+      send: false
 
-  # ---------- 分支链 ----------
-  # 注意：这里失败时保持“无响应”，不要 reject。
-  # 这样 fallback 引用它们时，失败后仍可尝试另一分支。
+  # ==================================================
+  # 6. 原始国内查询分支
+  # 用于 private 和 fallback
+  # ==================================================
+
   - tag: seq_local
     type: sequence
     args:
       - exec: "$ecs_keep"
       - exec: "$forward_local"
-      - matches: "has_resp"
-        exec: "accept"
+
+  # ==================================================
+  # 7. 原始国外查询分支
+  # 用于 gfw 和 fallback
+  # ==================================================
 
   - tag: seq_remote
     type: sequence
     args:
       - exec: "$ecs_strip"
       - exec: "$forward_remote"
-      - matches: "has_resp"
-        exec: "accept"
 
-  # ---------- Fallback ----------
+  # ==================================================
+  # 8. 国内查询 + GeoIP 检测
+  #
+  # 没有任何中国 IP：
+  # 清空整个响应，交给主序列 fallback
+  # ==================================================
+
+  - tag: seq_local_check
+    type: sequence
+    args:
+      - exec: "$ecs_keep"
+      - exec: "$forward_local"
+
+      - matches: "!resp_ip $geoip_cn"
+        exec: "drop_resp"
+
+      - exec: "return"
+
+  # ==================================================
+  # 9. 国外查询 + GeoIP 检测
+  #
+  # 只要包含中国 IP：
+  # 清空整个响应，交给主序列 fallback
+  # ==================================================
+
+  - tag: seq_remote_check
+    type: sequence
+    args:
+      - exec: "$ecs_strip"
+      - exec: "$forward_remote"
+
+      - matches: "resp_ip $geoip_cn"
+        exec: "drop_resp"
+
+      - exec: "return"
+
+  # ==================================================
+  # 10. Fallback
+  # 保留原始设置
+  # ==================================================
+
   - tag: forward_fallback
     type: fallback
     args:
-      primary: "seq_remote"           # 国外优先；若意图国内优先则互换
+      primary: "seq_remote"
       secondary: "seq_local"
       threshold: 300
-      always_standby: true            # true=备援始终并行；若只想 primary 慢时才查 secondary，改为 false
-      short_circuit: true             # 胜出分支写入响应后立即停止
+      always_standby: true
+      short_circuit: true
 
-  # ---------- 主编排 ----------
+  # ==================================================
+  # 11. 主编排
+  # ==================================================
+
   - tag: main_sequence
     type: sequence
     args:
-      # 国内域名：走本地；成功则内部 accept 终止，失败则在这里明确 SERVFAIL
-      - matches: "qname $cn_domains"
-        exec: "$seq_local"
-      - matches: "qname $cn_domains"
+
+      # ------------------------------------------------
+      # Private：优先走国内 DNS，跳过 GeoIP
+      # ------------------------------------------------
+
+      - matches: "qname $private_domains"
+        exec: "jump seq_local"
+
+      - matches:
+          - "qname $private_domains"
+          - "!has_resp"
+        exec: "$forward_fallback"
+
+      - matches:
+          - "qname $private_domains"
+          - "!has_resp"
         exec: "reject SERVFAIL"
 
-      # 国外域名：走远程；成功则内部 accept 终止，失败则在这里明确 SERVFAIL
-      - matches: "qname $nocn_domains"
-        exec: "$seq_remote"
-      - matches: "qname $nocn_domains"
+      - matches: "qname $private_domains"
+        exec: "accept"
+
+      # ------------------------------------------------
+      # GFW：走国外 DNS，跳过 GeoIP
+      # 必须优先于 geolocation-!cn
+      # ------------------------------------------------
+
+      - matches: "qname $gfw_domains"
+        exec: "jump seq_remote"
+
+      - matches:
+          - "qname $gfw_domains"
+          - "!has_resp"
+        exec: "$forward_fallback"
+
+      - matches:
+          - "qname $gfw_domains"
+          - "!has_resp"
         exec: "reject SERVFAIL"
 
-      # 两边都没命中：fallback
+      - matches: "qname $gfw_domains"
+        exec: "accept"
+
+      # ------------------------------------------------
+      # 国内 cn：国内 DNS + cn 取反检测
+      # ------------------------------------------------
+
+      - matches: "qname $cn_domains"
+        exec: "jump seq_local_check"
+
+      # 没有中国 IP，或者上游没有响应：
+      # 重新进入 fallback
+      - matches:
+          - "qname $cn_domains"
+          - "!has_resp"
+        exec: "$forward_fallback"
+
+      - matches:
+          - "qname $cn_domains"
+          - "!has_resp"
+        exec: "reject SERVFAIL"
+
+      - matches: "qname $cn_domains"
+        exec: "accept"
+
+      # ------------------------------------------------
+      # 普通国外：国外 DNS + cn 正向检测
+      # ------------------------------------------------
+
+      - matches: "qname $nocn_domains"
+        exec: "jump seq_remote_check"
+
+      # 命中中国 IP 后 drop_resp，
+      # 或上游无响应，均进入 fallback
+      - matches:
+          - "qname $nocn_domains"
+          - "!has_resp"
+        exec: "$forward_fallback"
+
+      - matches:
+          - "qname $nocn_domains"
+          - "!has_resp"
+        exec: "reject SERVFAIL"
+
+      - matches: "qname $nocn_domains"
+        exec: "accept"
+
+      # ------------------------------------------------
+      # 未分类域名：原有 fallback
+      # ------------------------------------------------
+
       - exec: "$forward_fallback"
 
-      # fallback 两条路径都失败时，明确返回 SERVFAIL，避免客户端等到超时
-      - exec: "reject SERVFAIL"
+      - matches: "!has_resp"
+        exec: "reject SERVFAIL"
 
-  # ---------- 服务器 ----------
+      - exec: "accept"
+
+  # ==================================================
+  # 12. DNS 服务器
+  # ==================================================
+
   - tag: tcp_in
     type: tcp_server
     args:
@@ -146,7 +325,10 @@ plugins:
       entry: main_sequence
       listen: "127.0.0.1:5335"
 
-  # ---------- 订阅下载与热更新 ----------
+  # ==================================================
+  # 13. 订阅下载
+  # ==================================================
+
   - tag: subscription_download
     type: download
     args:
@@ -156,18 +338,33 @@ plugins:
         - url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
           dir: "./rules"
           filename: "geosite.dat"
+
         - url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
           dir: "./rules"
           filename: "geoip.dat"
-      socks5: "Linlin:201314@127.0.0.1:7890"   # 明文凭据，建议 chmod 600 配置文件
+
+      socks5: "Linlin:201314@127.0.0.1:7890"
+
+  # ==================================================
+  # 14. 规则热更新
+  # ==================================================
 
   - tag: reload_rules
     type: reload_provider
     args:
       - "$geosite_cn"
       - "$geosite_nocn"
+      - "$geosite_gfw"
+      - "$geosite_private"
       - "$cn_domains"
       - "$nocn_domains"
+      - "$gfw_domains"
+      - "$private_domains"
+      - "$geoip_cn"
+
+  # ==================================================
+  # 15. 定时更新
+  # ==================================================
 
   - tag: subscription_cron
     type: cron
